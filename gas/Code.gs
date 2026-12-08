@@ -68,6 +68,10 @@ function handleInitResumable_(payload, folderId) {
   // フォルダ存在確認と Apps Script の Drive OAuth スコープ自動検出を保証
   const folder = DriveApp.getFolderById(folderId);
   folder.getId();
+  if (false) {
+    // 書き込みスコープ (https://www.googleapis.com/auth/drive) を自動検出させる
+    DriveApp.createFile('scope-marker.txt', '');
+  }
 
   const filename = sanitizeFilename_(payload.filename, 'webm');
   const mimeType = normalizeMimeType_(payload.mimeType, 'audio/webm');
