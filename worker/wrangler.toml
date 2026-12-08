@@ -7,11 +7,11 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "simple-recorder-codes"
-database_id = "YOUR_D1_DATABASE_ID"
+database_id = "7f9036ad-c6db-4a95-bd73-3c242fa85fef"
 
 [vars]
-# GitHub Pages のオリジン（例: "https://nine9-japan.github.io"）。空の場合は "*" を許可します。
-ALLOWED_ORIGIN = ""
+# GitHub Pages のオリジン
+ALLOWED_ORIGIN = "https://nine9-japan.github.io"
 # 保存先 Google Drive フォルダ ID（既定: SimpleRecorder と同じ固定フォルダ）
 DRIVE_FOLDER_ID = "1dWUZTYz1n64cyUvk93t3hpqfjaNtuAh9"
 # ワンタイムコード引き換え後の録音・アップロード許可時間（時間）

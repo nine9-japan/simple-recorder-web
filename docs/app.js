@@ -2,7 +2,7 @@
   'use strict';
 
   // デプロイした Cloudflare Worker URL をここに設定すると、画面上の URL 入力欄が自動で非表示になります。
-  const FIXED_WORKER_URL = '';
+  const FIXED_WORKER_URL = 'https://simple-recorder-web.teikyo-notifier.workers.dev';
   const FIXED_FOLDER_ID = '1dWUZTYz1n64cyUvk93t3hpqfjaNtuAh9';
   const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB (256 KiB の整数倍)
   const TIMESLICE_MS = 10000; // 10秒ごとに IndexedDB へチャンク退避
