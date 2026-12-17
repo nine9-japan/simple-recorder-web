@@ -12,7 +12,7 @@
     <header class="app-header">
       <div>
         <h1>シンプル録音</h1>
-        <p class="app-subtitle">120分長時間録音 ＆ Google Drive 自動保存（ワンタイム利用許可）</p>
+        <p class="app-subtitle">120分長時間録音（コード不要）＆ Google Drive 保存（コード認証）</p>
       </div>
       <span id="api-status-badge" class="badge badge-neutral">未接続</span>
     </header>
@@ -46,10 +46,10 @@
       <section id="auth-gate-card" class="card auth-card">
         <div id="auth-locked-view" class="stack-sm">
           <div class="row-between">
-            <h2 class="section-title">利用コードの認証</h2>
+            <h2 class="section-title">Google Drive 保存用コードの認証</h2>
             <span class="badge badge-warn">未認証</span>
           </div>
-          <p class="hint-text">管理者から発行された 1 回限りの利用コードを入力すると、録音と Google Drive への保存が 1 回利用できます。</p>
+          <p class="hint-text">録音・再生・ダウンロードはコード不要で利用できます。Google Drive へのアップロードを行う場合のみ、管理者から発行された 1 回限りのコードを入力してください。</p>
           <form id="redeem-form" class="inline-row">
             <input
               id="access-code-input"
@@ -105,8 +105,8 @@
         </div>
 
         <div class="controls">
-          <button id="record-btn" type="button" class="btn btn-record" data-recording="false" disabled>
-            <span id="record-btn-label">コード認証後に録音可能</span>
+          <button id="record-btn" type="button" class="btn btn-record" data-recording="false">
+            <span id="record-btn-label">録音開始</span>
           </button>
           <button id="pause-btn" type="button" class="btn btn-secondary" hidden disabled>
             <span id="pause-btn-label">一時停止</span>
@@ -148,7 +148,7 @@
             <span id="recording-count" class="badge badge-neutral">0</span>
           </div>
         </div>
-        <p id="empty-state" class="card empty-state">まだ録音はありません。ワンタイムコードを認証して録音を開始してください。</p>
+        <p id="empty-state" class="card empty-state">まだ録音はありません。「録音開始」を押して録音を始めましょう。</p>
         <ul id="recordings-list" class="recordings-list"></ul>
       </section>
     </main>
