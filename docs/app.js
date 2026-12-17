@@ -371,7 +371,7 @@
     updateAuthAndControlsUI();
   }
 
-  function hasActiveRecordingPermission() {
+  function hasActiveUploadPermission() {
     return Boolean(
       activeSession &&
       activeSession.sessionToken &&
@@ -381,18 +381,16 @@
   }
 
   function updateAuthAndControlsUI() {
-    const canRecord = hasActiveRecordingPermission();
-
     if (activeSession && Number(activeSession.expiresAt) > Date.now()) {
       authLockedView.hidden = true;
       authActiveView.hidden = false;
       if (activeSession.uploadCompleted) {
         sessionBadge.className = 'badge badge-neutral';
         sessionBadge.textContent = '1回分アップロード完了済み';
-        sessionDetailText.textContent = '新しく録音・保存するには次のコードを入力してください';
+        sessionDetailText.textContent = '録音は引き続き可能です。もう一度 Drive へ保存するには次のコードを入力してください';
       } else {
         sessionBadge.className = 'badge badge-success';
-        sessionBadge.textContent = '利用許可済み';
+        sessionBadge.textContent = 'Drive 保存許可済み';
         sessionDetailText.textContent = `有効期限: ${formatDateTime(activeSession.expiresAt)} ・ アップロード残り 1 回`;
       }
     } else {
@@ -418,11 +416,11 @@
       recordBtnLabel.textContent = '保存中...';
     } else {
       statusText.textContent = '待機中';
-      recordBtnLabel.textContent = canRecord ? '録音開始' : 'コード認証後に録音可能';
+      recordBtnLabel.textContent = '録音開始';
     }
 
     recordBtn.dataset.recording = isRecordingOrPaused ? 'true' : 'false';
-    recordBtn.disabled = isBusy || (!isRecordingOrPaused && !canRecord);
+    recordBtn.disabled = isBusy;
     qualitySelect.disabled = isRecordingOrPaused || isBusy;
 
     const canPause = Boolean(mediaRecorder && typeof mediaRecorder.pause === 'function');
@@ -451,14 +449,14 @@
       driveStatusBadge.className = 'badge badge-neutral';
       driveStatusBadge.textContent = 'OFF';
       driveHintText.textContent = '自動アップロードは無効です（録音一覧から手動保存可能）';
-    } else if (hasActiveRecordingPermission()) {
+    } else if (hasActiveUploadPermission()) {
       driveStatusBadge.className = 'badge badge-success';
       driveStatusBadge.textContent = '自動保存 ON';
       driveHintText.textContent = '録音停止後に 4 MiB チャンクで指定フォルダへ自動保存します';
     } else {
       driveStatusBadge.className = 'badge badge-warn';
       driveStatusBadge.textContent = 'コード認証待ち';
-      driveHintText.textContent = 'ワンタイムコード認証後に自動保存が有効になります';
+      driveHintText.textContent = '録音のみはコード不要です。Drive への自動保存にはコード認証が必要です';
     }
   }
 
@@ -761,11 +759,6 @@
     if (recState !== 'idle') return;
     hideError();
 
-    if (!hasActiveRecordingPermission()) {
-      showError('録音を開始する前に、ワンタイム利用コードを認証してください。');
-      return;
-    }
-
     recState = 'starting';
     updateAuthAndControlsUI();
 
@@ -805,8 +798,7 @@
       }
 
       const currentId = activeRecordingId;
-
-      mediaRecorder.ondataavailable = (event) => {
+            mediaRecorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {
           const seq = activeChunkSeq;
           activeChunkSeq += 1;
@@ -876,7 +868,7 @@
         updateListMetaUI();
         await putRecordingInDb(record);
 
-        if (autoUploadEnabled && hasActiveRecordingPermission()) {
+        if (autoUploadEnabled && hasActiveUploadPermission()) {
           void uploadRecordToDrive(record, { triggeredManually: false });
         }
       };
@@ -1002,13 +994,16 @@
       return;
     }
 
-    if (!hasActiveRecordingPermission()) {
-      const msg = 'アップロードするには有効なワンタイムコードを認証してください。';
+    if (!hasActiveUploadPermission()) {
+      const msg = 'Google Drive へアップロードするには有効なワンタイムコードを認証してください。';
       record.driveStatus = 'error';
       record.driveError = msg;
       updateRecordingDriveRow(record);
       await putRecordingInDb(record);
-      if (triggeredManually) showError(msg);
+      if (triggeredManually) {
+        showError(msg);
+        if (!authLockedView.hidden) accessCodeInput.focus();
+      }
       return;
     }
 
