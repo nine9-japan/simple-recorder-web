@@ -1,3 +1,12 @@
+import {
+  cleanupExpiredDiscordMessages,
+  deleteCodeDiscordMessage,
+  getNotifyChannelId,
+  handleDiscordInteraction,
+  isDiscordBotConfigured,
+  postCodeToDiscord,
+} from "./discord.js";
+
 const DEFAULT_DRIVE_FOLDER_ID = "1dWUZTYz1n64cyUvk93t3hpqfjaNtuAh9";
 const DEFAULT_SESSION_TTL_HOURS = 4;
 const MAX_UPLOAD_BYTES = 300 * 1024 * 1024; // 300 MB (120分 48kbps ≒ 43 MB)
@@ -275,6 +284,30 @@ async function createOneTimeCodes(db, { count, expiresInHours, label }) {
   return issued;
 }
 
+async function saveDiscordMessageRef(db, { codeId, channelId, messageId }) {
+  if (!db || !codeId || !channelId || !messageId) return;
+  await db
+    .prepare(
+      `UPDATE access_codes
+       SET discord_channel_id = ?,
+           discord_message_id = ?
+       WHERE id = ?`
+    )
+    .bind(String(channelId), String(messageId), String(codeId))
+    .run();
+}
+
+async function runDiscordCleanup(promise, ctx) {
+  const safePromise = Promise.resolve(promise).catch((err) => {
+    console.error("[discord] message cleanup failed:", err?.message || err);
+  });
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(safePromise);
+    return;
+  }
+  await safePromise;
+}
+
 async function redeemOneTimeCode(db, rawCode, clientIp, env) {
   const normalized = normalizeAccessCode(rawCode);
   if (!normalized || normalized.length < 8) {
@@ -298,7 +331,8 @@ async function redeemOneTimeCode(db, rawCode, clientIp, env) {
          AND used_at IS NULL
          AND revoked_at IS NULL
          AND (expires_at IS NULL OR expires_at > ?)
-       RETURNING id, label, session_expires_at`
+       RETURNING id, label, session_expires_at,
+                 discord_channel_id, discord_message_id, discord_deleted_at`
     )
     .bind(now, ipHash, sessionTokenId, sessionExpiresAt, codeHash, now)
     .first();
@@ -318,6 +352,13 @@ async function redeemOneTimeCode(db, rawCode, clientIp, env) {
       expiresAt: updated.session_expires_at,
       label: updated.label || "",
       uploadCompleted: false,
+      _discordRecord: {
+        id: updated.id,
+        channelId: updated.discord_channel_id || null,
+        messageId: updated.discord_message_id || null,
+        deletedAt: updated.discord_deleted_at ?? null,
+        nowMs: now,
+      },
     };
   }
 
@@ -474,7 +515,7 @@ async function markDriveUploadCompleted(db, rowId, driveData, fallbackFilename) 
 
 // ---- API Handlers ----
 
-async function handleRedeem(request, env) {
+async function handleRedeem(request, env, ctx) {
   if (!env?.DB) {
     return jsonWithCors(
       { ok: false, error: "D1 データベース (DB) がバインドされていません。" },
@@ -510,7 +551,25 @@ async function handleRedeem(request, env) {
     return jsonWithCors({ ok: false, error: result.error }, result.status, request, env);
   }
 
-  return jsonWithCors(result, 200, request, env);
+  const { _discordRecord: discordRecord, ...publicResult } = result;
+  if (
+    discordRecord &&
+    discordRecord.channelId &&
+    discordRecord.messageId &&
+    !discordRecord.deletedAt &&
+    isDiscordBotConfigured(env)
+  ) {
+    const cleanupPromise = deleteCodeDiscordMessage(env, {
+      db: env.DB,
+      codeId: discordRecord.id,
+      channelId: discordRecord.channelId,
+      messageId: discordRecord.messageId,
+      nowMs: discordRecord.nowMs,
+    });
+    await runDiscordCleanup(cleanupPromise, ctx);
+  }
+
+  return jsonWithCors(publicResult, 200, request, env);
 }
 
 async function handleSessionCheck(request, env) {
@@ -744,7 +803,46 @@ async function handleAdminCreateCodes(request, env) {
     return jsonWithCors({ ok: false, error: err.message }, 400, request, env);
   }
 
-  return jsonWithCors({ ok: true, codes }, 201, request, env);
+  const notifyChannelId = getNotifyChannelId(env);
+  const botEnabled = isDiscordBotConfigured(env) && Boolean(notifyChannelId);
+  const discord = {
+    enabled: botEnabled,
+    channel_id: notifyChannelId || null,
+    posted: 0,
+    failed: 0,
+    errors: [],
+  };
+
+  if (botEnabled) {
+    for (const item of codes) {
+      try {
+        const res = await postCodeToDiscord(env, {
+          channelId: notifyChannelId,
+          code: item.code,
+          expiresAt: item.expiresAt,
+          label: item.label,
+          appUrl: env.PUBLIC_APP_URL,
+          source: "admin",
+        });
+        const messageId = res?.messageId ?? res?.id ?? null;
+        const channelId = res?.channelId ?? notifyChannelId;
+        if (!messageId) {
+          throw new Error(res?.error || "Discord メッセージ ID を取得できませんでした。");
+        }
+        await saveDiscordMessageRef(env.DB, {
+          codeId: item.id,
+          channelId,
+          messageId,
+        });
+        discord.posted += 1;
+      } catch (err) {
+        discord.failed += 1;
+        discord.errors.push(err?.message || String(err));
+      }
+    }
+  }
+
+  return jsonWithCors({ ok: true, codes, discord }, 201, request, env);
 }
 
 async function handleAdminListCodes(request, env) {
@@ -766,7 +864,8 @@ async function handleAdminListCodes(request, env) {
   const result = await env.DB
     .prepare(
       `SELECT id, code_hint, label, created_at, expires_at, used_at, revoked_at,
-              session_expires_at, upload_completed_at, drive_web_view_link
+              session_expires_at, upload_completed_at, drive_web_view_link,
+              discord_channel_id, discord_message_id, discord_deleted_at
        FROM access_codes
        ORDER BY created_at DESC
        LIMIT ?`
@@ -786,13 +885,16 @@ async function handleAdminListCodes(request, env) {
     sessionExpiresAt: row.session_expires_at,
     uploadCompletedAt: row.upload_completed_at,
     driveWebViewLink: row.drive_web_view_link || null,
+    discord_channel_id: row.discord_channel_id || null,
+    discord_message_id: row.discord_message_id || null,
+    discord_deleted_at: row.discord_deleted_at ?? null,
     status: computeCodeStatus(row, now),
   }));
 
   return jsonWithCors({ ok: true, codes: rows }, 200, request, env);
 }
 
-async function handleAdminRevokeCode(request, env) {
+async function handleAdminRevokeCode(request, env, ctx) {
   const auth = isAdminAuthorized(request, env);
   if (!auth.ok) {
     return jsonWithCors({ ok: false, error: auth.error }, auth.status, request, env);
@@ -824,7 +926,7 @@ async function handleAdminRevokeCode(request, env) {
       `UPDATE access_codes
        SET revoked_at = ?
        WHERE id = ? AND upload_completed_at IS NULL AND revoked_at IS NULL
-       RETURNING id`
+       RETURNING id, discord_channel_id, discord_message_id, discord_deleted_at`
     )
     .bind(now, id)
     .first();
@@ -838,11 +940,27 @@ async function handleAdminRevokeCode(request, env) {
     );
   }
 
+  if (
+    updated.discord_channel_id &&
+    updated.discord_message_id &&
+    !updated.discord_deleted_at &&
+    isDiscordBotConfigured(env)
+  ) {
+    const cleanupPromise = deleteCodeDiscordMessage(env, {
+      db: env.DB,
+      codeId: updated.id,
+      channelId: updated.discord_channel_id,
+      messageId: updated.discord_message_id,
+      nowMs: now,
+    });
+    await runDiscordCleanup(cleanupPromise, ctx);
+  }
+
   return jsonWithCors({ ok: true, id: updated.id, revokedAt: now }, 200, request, env);
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
@@ -871,8 +989,47 @@ export default {
           );
         }
 
+        if (request.method === "POST" && url.pathname === "/api/discord/interactions") {
+          return await handleDiscordInteraction(request, env, ctx, {
+            createCodes: async ({ count, expiresHours, label }) => {
+              if (!env?.DB) {
+                throw new Error("D1 データベース (DB) がバインドされていません。");
+              }
+              const issued = await createOneTimeCodes(env.DB, {
+                count,
+                expiresInHours: expiresHours === undefined ? 24 : expiresHours,
+                label,
+              });
+              return issued.map((item) => ({
+                id: item.id,
+                code: item.code,
+                code_hint: item.hint,
+                label: item.label,
+                created_at: item.createdAt,
+                expires_at: item.expiresAt,
+                expiresAt: item.expiresAt,
+              }));
+            },
+            saveDiscordMessage: async ({ codeId, channelId, messageId }) => {
+              if (!env?.DB) return;
+              await saveDiscordMessageRef(env.DB, { codeId, channelId, messageId });
+            },
+            revokeCode: async (codeId) => {
+              if (!env?.DB || !codeId) return;
+              await env.DB
+                .prepare(
+                  `UPDATE access_codes
+                   SET revoked_at = ?
+                   WHERE id = ? AND revoked_at IS NULL`
+                )
+                .bind(Date.now(), String(codeId))
+                .run();
+            },
+          });
+        }
+
         if (request.method === "POST" && url.pathname === "/api/auth/redeem") {
-          return await handleRedeem(request, env);
+          return await handleRedeem(request, env, ctx);
         }
 
         if (request.method === "GET" && url.pathname === "/api/auth/session") {
@@ -896,7 +1053,7 @@ export default {
         }
 
         if (request.method === "POST" && url.pathname === "/api/admin/codes/revoke") {
-          return await handleAdminRevokeCode(request, env);
+          return await handleAdminRevokeCode(request, env, ctx);
         }
 
         return jsonWithCors({ ok: false, error: "Not Found" }, 404, request, env);
@@ -911,5 +1068,22 @@ export default {
     }
 
     return new Response("SimpleRecorder Web API is running.", { status: 200 });
+  },
+
+  async scheduled(event, env, ctx) {
+    if (!env?.DB || !isDiscordBotConfigured(env)) {
+      return;
+    }
+    const task = cleanupExpiredDiscordMessages(env, {
+      db: env.DB,
+      nowMs: Date.now(),
+    }).catch((err) => {
+      console.error("[discord] scheduled cleanup failed:", err?.message || err);
+    });
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(task);
+      return;
+    }
+    await task;
   },
 };

@@ -17,7 +17,10 @@ CREATE TABLE IF NOT EXISTS access_codes (
   upload_completed_at INTEGER,
   drive_file_id TEXT,
   drive_web_view_link TEXT,
-  used_ip_hash TEXT
+  used_ip_hash TEXT,
+  discord_channel_id TEXT,
+  discord_message_id TEXT,
+  discord_deleted_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_access_codes_created_at
@@ -25,3 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_access_codes_created_at
 
 CREATE INDEX IF NOT EXISTS idx_access_codes_code_hash
   ON access_codes (code_hash);
+
+CREATE INDEX IF NOT EXISTS idx_access_codes_discord_pending
+  ON access_codes (discord_deleted_at, expires_at)
+  WHERE discord_message_id IS NOT NULL AND discord_deleted_at IS NULL;
